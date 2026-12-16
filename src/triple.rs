@@ -249,20 +249,29 @@ impl fmt::Display for Triple {
             write!(f, "-{}-{}", self.vendor, self.operating_system)?;
         }
 
+        let show_binary_format =
+            self.binary_format != implied_binary_format || show_binary_format_with_no_os(self);
+
         match (&self.vendor, self.operating_system, self.environment) {
             (Vendor::Nintendo, OperatingSystem::Horizon, Environment::Newlib)
             | (Vendor::Espressif, OperatingSystem::Espidf, Environment::Newlib) => {
                 // The triple representations of these platforms don't have an environment field.
             }
             (_, _, Environment::Unknown) => {
-                // Don't print out the environment if it is unknown.
+                // Normally omit unknown environment, unless we are also printing an
+                // explicit `BinaryFormat::Unknown` — otherwise reparsing would treat
+                // the trailing `-unknown` as the environment and infer the default
+                // binary format instead.
+                if show_binary_format && self.binary_format == BinaryFormat::Unknown {
+                    write!(f, "-{}", self.environment)?;
+                }
             }
             _ => {
                 write!(f, "-{}", self.environment)?;
             }
         }
 
-        if self.binary_format != implied_binary_format || show_binary_format_with_no_os(self) {
+        if show_binary_format {
             // As a special case, omit a non-default binary format for some
             // targets which happen to exclude it.
             write!(f, "-{}", self.binary_format)?;
@@ -555,5 +564,48 @@ mod tests {
                 PointerWidth::U64
             );
         }
+    }
+
+    #[test]
+    fn roundtrip_explicit_unknown_binary_format() {
+        for input in &[
+            "x86_64-unknown-linux-unknown-unknown",
+            "x86_64-pc-windows-unknown-unknown",
+            "aarch64-apple-darwin-unknown-unknown",
+            "riscv64gc-unknown-freebsd-unknown-unknown",
+        ] {
+            let first = Triple::from_str(input).unwrap();
+            assert_eq!(first.environment, Environment::Unknown);
+            assert_eq!(first.binary_format, BinaryFormat::Unknown);
+
+            let displayed = first.to_string();
+            assert_eq!(&displayed, input);
+
+            let second = Triple::from_str(&displayed).unwrap();
+            assert_eq!(first, second);
+            assert_eq!(second.binary_format, BinaryFormat::Unknown);
+        }
+
+        // Standard triples with default binary format still omit `-unknown`.
+        let linux = Triple::from_str("x86_64-unknown-linux").unwrap();
+        assert_eq!(linux.binary_format, BinaryFormat::Elf);
+        assert_eq!(linux.to_string(), "x86_64-unknown-linux");
+
+        // Non-default known binary format with unknown environment still round-trips.
+        let coff = Triple::from_str("x86_64-unknown-linux-coff").unwrap();
+        assert_eq!(coff.environment, Environment::Unknown);
+        assert_eq!(coff.binary_format, BinaryFormat::Coff);
+        assert_eq!(coff.to_string(), "x86_64-unknown-linux-coff");
+        assert_eq!(Triple::from_str(&coff.to_string()).unwrap(), coff);
+    }
+
+    #[cfg(feature = "serde_support")]
+    #[test]
+    fn serde_roundtrip_explicit_unknown_binary_format() {
+        let first = Triple::from_str("x86_64-unknown-linux-unknown-unknown").unwrap();
+        let json = serde_json::to_string(&first).unwrap();
+        assert_eq!(json, "\"x86_64-unknown-linux-unknown-unknown\"");
+        let second: Triple = serde_json::from_str(&json).unwrap();
+        assert_eq!(first, second);
     }
 }
